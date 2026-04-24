@@ -20,6 +20,7 @@
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
 #include <ql/math/interpolations/cubicinterpolation.hpp>
+#include <ql/cashflows/cashflows.hpp>
 #include <ql/cashflows/iborcoupon.hpp>
 #include <ql/cashflows/overnightindexedcoupon.hpp>
 #include <ql/cashflows/overnightindexedcouponpricer.hpp>
@@ -1945,6 +1946,38 @@ BOOST_AUTO_TEST_CASE(testRateComputationStartDateFixingHoliday) {
         * (1.0 + vars.sofr->fixing(Date(21, April, 2025)) / 360.0) - 1.0
     ) / 4.0 * coupon->nominal();
     CHECK_OIS_COUPON_RESULT("accruedAmount", coupon->accruedAmount(coupon->accrualStartDate() + 1), accrued, 1e-8);
+}
+
+BOOST_AUTO_TEST_CASE(testOvernightLegWeekendStub) {
+    BOOST_TEST_MESSAGE("Testing overnight leg with weekend stub period...");
+    CommonVars vars(Date(16, April, 2025));
+    vars.forecastCurve.linkTo(flatRate(0.04, Actual360()));
+    Schedule schedule(
+        {
+            Date(27, March, 2026), // Friday
+            Date(28, March, 2026), // Saturday
+            Date(30, March, 2026), // Monday
+        }
+    );
+    const auto notional = 10000000.0;
+    const Leg leg = OvernightLeg(schedule, vars.sofr).withNotionals(notional);
+    BOOST_CHECK_EQUAL(leg.size(), 2);
+    const auto oneDayInterest = vars.sofr->fixing(Date(27, March, 2026)) / 360.0 * notional;
+    struct TestCase {
+        Date valueDate;
+        Real accruedAmount;
+    };
+    const TestCase testCases[] = {
+        {Date(27, March, 2026), 0.0},
+        {Date(28, March, 2026), oneDayInterest},
+        {Date(29, March, 2026), oneDayInterest},
+        {Date(30, March, 2026), 2.0 * oneDayInterest},
+        {Date(31, March, 2026), 0.0},
+    };
+    for (auto& tc: testCases) {
+        CHECK_OIS_COUPON_RESULT("leg accruedAmount", CashFlows::accruedAmount(leg, true, tc.valueDate),
+                                tc.accruedAmount, 1e-8);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
