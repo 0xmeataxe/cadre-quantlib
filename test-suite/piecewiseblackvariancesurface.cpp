@@ -1,7 +1,7 @@
 /* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
 /*
- Copyright (C) 2026 Rich Amaya
+ Copyright (C) 2026 Richard Amaya
  Copyright (C) 2026 Yassine Idyiahia
 
  This file is part of QuantLib, a free-software/open-source library
@@ -1175,7 +1175,7 @@ BOOST_AUTO_TEST_CASE(testSmileSectionFromBlackVolSurface) {
                    "the stored SmileSection (pointer mismatch)");
 
     // At a stored tenor: volatilities should match exactly
-    for (double strike : strikes) {
+    for (Real strike : strikes) {
         Volatility surfaceVol = surface->blackVol(d1, strike);
         Volatility sectionVol = smile1->volatility(strike);
         if (std::fabs(surfaceVol - sectionVol) > tolerance)
@@ -1198,7 +1198,7 @@ BOOST_AUTO_TEST_CASE(testSmileSectionFromBlackVolSurface) {
                    "return a stored SmileSection");
 
     // Between tenors: adapter should reproduce blackVol() at each strike
-    for (double strike : strikes) {
+    for (Real strike : strikes) {
         Volatility surfaceVol = surface->blackVol(dMid, strike);
         Volatility sectionVol = smileMid->volatility(strike);
         if (std::fabs(surfaceVol - sectionVol) > tolerance)
