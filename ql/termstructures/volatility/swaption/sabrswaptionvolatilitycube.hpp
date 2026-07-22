@@ -257,11 +257,10 @@ namespace QuantLib {
             const std::vector<Real>& weights) const;
         void fillVolatilityCube(bool marketSpreads = false) const;
         void createSparseSmiles() const;
-        std::vector<Real> spreadVolInterpolation(const Date& atmOptionDate,
-                                                 const Period& atmSwapTenor) const;
-        std::vector<Real> marketSpreadVolInterpolation(
+        std::vector<Real> spreadVolInterpolation(
             const Date& atmOptionDate,
-            const Period& atmSwapTenor) const;
+            const Period& atmSwapTenor,
+            bool marketSpreads) const;
       private:
         Size requiredNumberOfStrikes() const override { return 1; }
         mutable Cube marketVolCube_;
@@ -812,9 +811,8 @@ namespace QuantLib {
                                                 atmSwapTenors[k]);
                     Volatility atmVol = atmVol_->volatility(
                         atmOptionDates[j], atmSwapTenors[k], atmForward);
-                    std::vector<Real> spreadVols = marketSpreads ?
-                        marketSpreadVolInterpolation(atmOptionDates[j], atmSwapTenors[k]) :
-                        spreadVolInterpolation(atmOptionDates[j], atmSwapTenors[k]);
+                    std::vector<Real> spreadVols = spreadVolInterpolation(
+                        atmOptionDates[j], atmSwapTenors[k], marketSpreads);
                     std::vector<Real> volAtmCalibrated;
                     volAtmCalibrated.reserve(nStrikes_);
                     for (Size i=0; i<nStrikes_; i++)
@@ -847,109 +845,22 @@ namespace QuantLib {
         }
     }
 
-    template<class Model> std::vector<Real>
-    XabrSwaptionVolatilityCube<Model>::marketSpreadVolInterpolation(
-        const Date& atmOptionDate, const Period& atmSwapTenor) const {
-
-        const Time atmOptionTime = timeFromReference(atmOptionDate);
-        const Time atmTimeLength = swapLength(atmSwapTenor);
-        const std::vector<Time>& optionTimes = marketVolCube_.optionTimes();
-        const std::vector<Time>& swapLengths = marketVolCube_.swapLengths();
-        const std::vector<Date>& optionDates = marketVolCube_.optionDates();
-        const std::vector<Period>& swapTenors = marketVolCube_.swapTenors();
-
-        Size optionIndex = std::lower_bound(optionTimes.begin(), optionTimes.end(),
-                                            atmOptionTime) - optionTimes.begin();
-        if (optionIndex > 0)
-            --optionIndex;
-        Size swapIndex = std::lower_bound(swapLengths.begin(), swapLengths.end(),
-                                          atmTimeLength) - swapLengths.begin();
-        if (swapIndex > 0)
-            --swapIndex;
-
-        QL_REQUIRE(optionIndex + 1 < optionTimes.size(),
-                   "cannot interpolate market spreads at option time " << atmOptionTime);
-        QL_REQUIRE(swapIndex + 1 < swapLengths.size(),
-                   "cannot interpolate market spreads at swap length " << atmTimeLength);
-
-        const std::vector<Time> optionNodes = {
-            optionTimes[optionIndex], optionTimes[optionIndex + 1]
-        };
-        const std::vector<Date> optionDateNodes = {
-            optionDates[optionIndex], optionDates[optionIndex + 1]
-        };
-        const std::vector<Time> swapLengthNodes = {
-            swapLengths[swapIndex], swapLengths[swapIndex + 1]
-        };
-        const std::vector<Period> swapTenorNodes = {
-            swapTenors[swapIndex], swapTenors[swapIndex + 1]
-        };
-
-        const Rate atmForward = atmStrike(atmOptionDate, atmSwapTenor);
-        const Real targetShift = atmVol_->shift(atmOptionTime, atmTimeLength);
-        std::vector<Real> result;
-        result.reserve(nStrikes_);
-
-        for (Size k = 0; k < nStrikes_; ++k) {
-            const Rate targetStrike = std::max(
-                atmForward + strikeSpreads_[k], cutoffStrike_ - targetShift);
-            const Real targetStrikeSpread = targetStrike - atmForward;
-            const Real moneyness = (atmForward + targetShift) /
-                                   (targetStrike + targetShift);
-            Matrix sourceSpreads(2, 2, 0.0);
-
-            for (Size i = 0; i < 2; ++i) {
-                for (Size j = 0; j < 2; ++j) {
-                    const Size sourceOption = optionIndex + i;
-                    const Size sourceSwap = swapIndex + j;
-                    const Rate sourceForward = atmStrike(
-                        optionDateNodes[i], swapTenorNodes[j]);
-                    const Real sourceShift = atmVol_->shift(
-                        optionNodes[i], swapLengthNodes[j]);
-                    const Real sourceStrikeSpread =
-                        volatilityType_ == VolatilityType::Normal ?
-                            targetStrikeSpread :
-                            (sourceForward + sourceShift) / moneyness -
-                                sourceShift - sourceForward;
-
-                    std::vector<Real> quotedSpreads(nStrikes_);
-                    const Size section = sourceOption * nSwapTenors_ + sourceSwap;
-                    for (Size n = 0; n < nStrikes_; ++n)
-                        quotedSpreads[n] = volSpreads_[section][n]->value();
-                    if (nStrikes_ == 1) {
-                        sourceSpreads[i][j] = quotedSpreads[0];
-                    } else {
-                        LinearInterpolation strikeInterpolation(
-                            strikeSpreads_.begin(), strikeSpreads_.end(),
-                            quotedSpreads.begin());
-                        strikeInterpolation.enableExtrapolation();
-                        sourceSpreads[i][j] = strikeInterpolation(sourceStrikeSpread);
-                    }
-                }
-            }
-
-            Cube localInterpolator(optionDateNodes, swapTenorNodes, optionNodes,
-                                   swapLengthNodes, 1);
-            localInterpolator.setLayer(0, sourceSpreads);
-            localInterpolator.updateInterpolators();
-            result.push_back(localInterpolator(atmOptionTime, atmTimeLength)[0]);
-        }
-        return result;
-    }
-
-
-    template<class Model> std::vector<Real> XabrSwaptionVolatilityCube<Model>::spreadVolInterpolation(
-        const Date& atmOptionDate, const Period& atmSwapTenor) const {
+    template<class Model>
+    std::vector<Real> XabrSwaptionVolatilityCube<Model>::spreadVolInterpolation(
+        const Date& atmOptionDate,
+        const Period& atmSwapTenor,
+        bool marketSpreads) const {
 
         Time atmOptionTime = timeFromReference(atmOptionDate);
         Time atmTimeLength = swapLength(atmSwapTenor);
 
         std::vector<Real> result;
-        const std::vector<Time>& optionTimes(sparseParameters_.optionTimes());
-        const std::vector<Time>& swapLengths(sparseParameters_.swapLengths());
+        const Cube& sourceCube = marketSpreads ? marketVolCube_ : sparseParameters_;
+        const std::vector<Time>& optionTimes(sourceCube.optionTimes());
+        const std::vector<Time>& swapLengths(sourceCube.swapLengths());
         const std::vector<Date>& optionDates =
-            sparseParameters_.optionDates();
-        const std::vector<Period>& swapTenors = sparseParameters_.swapTenors();
+            sourceCube.optionDates();
+        const std::vector<Period>& swapTenors = sourceCube.swapTenors();
 
         std::vector<Real>::const_iterator optionTimesPreviousNode,
                                           swapLengthsPreviousNode;
@@ -970,24 +881,33 @@ namespace QuantLib {
             swapLengthsPreviousIndex --;
 
         std::vector< std::vector<ext::shared_ptr<SmileSection> > > smiles;
-        std::vector<ext::shared_ptr<SmileSection> >  smilesOnPreviousExpiry;
-        std::vector<ext::shared_ptr<SmileSection> >  smilesOnNextExpiry;
+        if (marketSpreads) {
+            QL_REQUIRE(optionTimesPreviousIndex+1 < optionTimes.size(),
+                       "cannot interpolate market spreads at option time " <<
+                           atmOptionTime);
+            QL_REQUIRE(swapLengthsPreviousIndex+1 < swapLengths.size(),
+                       "cannot interpolate market spreads at swap length " <<
+                           atmTimeLength);
+        } else {
+            std::vector<ext::shared_ptr<SmileSection> > smilesOnPreviousExpiry;
+            std::vector<ext::shared_ptr<SmileSection> > smilesOnNextExpiry;
 
-        QL_REQUIRE(optionTimesPreviousIndex+1 < sparseSmiles_.size(),
-                   "optionTimesPreviousIndex+1 >= sparseSmiles_.size()");
-        QL_REQUIRE(swapLengthsPreviousIndex+1 < sparseSmiles_[0].size(),
-                   "swapLengthsPreviousIndex+1 >= sparseSmiles_[0].size()");
-        smilesOnPreviousExpiry.push_back(
-              sparseSmiles_[optionTimesPreviousIndex][swapLengthsPreviousIndex]);
-        smilesOnPreviousExpiry.push_back(
-              sparseSmiles_[optionTimesPreviousIndex][swapLengthsPreviousIndex+1]);
-        smilesOnNextExpiry.push_back(
-              sparseSmiles_[optionTimesPreviousIndex+1][swapLengthsPreviousIndex]);
-        smilesOnNextExpiry.push_back(
-              sparseSmiles_[optionTimesPreviousIndex+1][swapLengthsPreviousIndex+1]);
+            QL_REQUIRE(optionTimesPreviousIndex+1 < sparseSmiles_.size(),
+                       "optionTimesPreviousIndex+1 >= sparseSmiles_.size()");
+            QL_REQUIRE(swapLengthsPreviousIndex+1 < sparseSmiles_[0].size(),
+                       "swapLengthsPreviousIndex+1 >= sparseSmiles_[0].size()");
+            smilesOnPreviousExpiry.push_back(
+                sparseSmiles_[optionTimesPreviousIndex][swapLengthsPreviousIndex]);
+            smilesOnPreviousExpiry.push_back(
+                sparseSmiles_[optionTimesPreviousIndex][swapLengthsPreviousIndex+1]);
+            smilesOnNextExpiry.push_back(
+                sparseSmiles_[optionTimesPreviousIndex+1][swapLengthsPreviousIndex]);
+            smilesOnNextExpiry.push_back(
+                sparseSmiles_[optionTimesPreviousIndex+1][swapLengthsPreviousIndex+1]);
 
-        smiles.push_back(smilesOnPreviousExpiry);
-        smiles.push_back(smilesOnNextExpiry);
+            smiles.push_back(smilesOnPreviousExpiry);
+            smiles.push_back(smilesOnNextExpiry);
+        }
 
         std::vector<Real> optionsNodes(2);
         optionsNodes[0] = optionTimes[optionTimesPreviousIndex];
@@ -1016,25 +936,27 @@ namespace QuantLib {
                 atmForwards[i][j] = atmStrike(optionsDateNodes[i],
                                               swapTenorNodes[j]);
                 atmShifts[i][j] = atmVol_->shift(optionsNodes[i], swapLengthsNodes[j]);
-                // atmVols[i][j] = smiles[i][j]->volatility(atmForwards[i][j]);
-                atmVols[i][j] = atmVol_->volatility(
-                    optionsDateNodes[i], swapTenorNodes[j], atmForwards[i][j]);
-                /* With the old implementation the interpolated spreads on ATM
-                   volatilities were null even if the spreads on ATM volatilities to be
-                   interpolated were non-zero. The new implementation removes
-                   this behaviour, but introduces a small ERROR in the cube:
-                   even if no spreads are applied on any cube ATM volatility corresponding
-                   to quoted smile sections (that is ATM volatilities in sparse cube), the
-                   cube ATM volatilities corresponding to not quoted smile sections (that
-                   is ATM volatilities in dense cube) are no more exactly the quoted values,
-                   but that ones PLUS the linear interpolation of the fit errors on the ATM
-                   volatilities in sparse cube whose spreads are used in the calculation.
-                   A similar imprecision is introduced to the volatilities in dense cube
-                   whith moneyness near to 1.
-                   (See below how spreadVols are calculated).
-                   The extent of this error depends on the quality of the fit: in case of
-                   good fits it is negligibile.
-                */
+                if (!marketSpreads) {
+                    // atmVols[i][j] = smiles[i][j]->volatility(atmForwards[i][j]);
+                    atmVols[i][j] = atmVol_->volatility(
+                        optionsDateNodes[i], swapTenorNodes[j], atmForwards[i][j]);
+                    /* With the old implementation the interpolated spreads on ATM
+                       volatilities were null even if the spreads on ATM volatilities to be
+                       interpolated were non-zero. The new implementation removes
+                       this behaviour, but introduces a small ERROR in the cube:
+                       even if no spreads are applied on any cube ATM volatility corresponding
+                       to quoted smile sections (that is ATM volatilities in sparse cube), the
+                       cube ATM volatilities corresponding to not quoted smile sections (that
+                       is ATM volatilities in dense cube) are no more exactly the quoted values,
+                       but that ones PLUS the linear interpolation of the fit errors on the ATM
+                       volatilities in sparse cube whose spreads are used in the calculation.
+                       A similar imprecision is introduced to the volatilities in dense cube
+                       whith moneyness near to 1.
+                       (See below how spreadVols are calculated).
+                       The extent of this error depends on the quality of the fit: in case of
+                       good fits it is negligibile.
+                    */
+                }
             }
         }
 
@@ -1049,8 +971,27 @@ namespace QuantLib {
                     strikes[i][j] = volatilityType_ == VolatilityType::Normal ?
                         atmForwards[i][j] + strike - atmForward :
                         (atmForwards[i][j]+atmShifts[i][j])/moneyness - atmShifts[i][j];
-                    spreadVols[i][j] =
-                        smiles[i][j]->volatility(strikes[i][j]) - atmVols[i][j];
+                    if (marketSpreads) {
+                        const Size section =
+                            (optionTimesPreviousIndex+i)*nSwapTenors_ +
+                            swapLengthsPreviousIndex+j;
+                        if (nStrikes_ == 1) {
+                            spreadVols[i][j] = volSpreads_[section][0]->value();
+                        } else {
+                            std::vector<Real> quotedSpreads(nStrikes_);
+                            for (Size n = 0; n < nStrikes_; ++n)
+                                quotedSpreads[n] = volSpreads_[section][n]->value();
+                            LinearInterpolation strikeInterpolation(
+                                strikeSpreads_.begin(), strikeSpreads_.end(),
+                                quotedSpreads.begin());
+                            strikeInterpolation.enableExtrapolation();
+                            spreadVols[i][j] = strikeInterpolation(
+                                strikes[i][j] - atmForwards[i][j]);
+                        }
+                    } else {
+                        spreadVols[i][j] =
+                            smiles[i][j]->volatility(strikes[i][j]) - atmVols[i][j];
+                    }
                 }
             }
            Cube localInterpolator(optionsDateNodes, swapTenorNodes,
