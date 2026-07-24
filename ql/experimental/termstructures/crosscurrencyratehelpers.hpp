@@ -26,7 +26,9 @@
 #define quantlib_crosscurrencyratehelpers_hpp
 
 #include <ql/termstructures/yield/ratehelpers.hpp>
+#include <ql/instruments/constnotionalcrosscurrencybasisswap.hpp>
 #include <ql/instruments/constnotionalcrosscurrencyfixedvsfloatingswap.hpp>
+#include <ql/instruments/mtmcrosscurrencybasisswap.hpp>
 #include <ql/optional.hpp>
 
 namespace QuantLib {
@@ -77,9 +79,9 @@ namespace QuantLib {
                                              Handle<YieldTermStructure> collateralCurve,
                                              bool isFxBaseCurrencyCollateralCurrency,
                                              bool isBasisOnFxBaseCurrencyLeg,
-                                             ext::optional<Frequency> paymentFrequency = ext::nullopt,
+                                             std::optional<Frequency> paymentFrequency = std::nullopt,
                                              Integer paymentLag = 0,
-                                             ext::optional<Frequency> quoteCurrencyPaymentFrequency = ext::nullopt);
+                                             std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt);
 
         void initializeDates() override;
         const Handle<YieldTermStructure>& baseCcyLegDiscountHandle() const;
@@ -89,9 +91,11 @@ namespace QuantLib {
         ext::shared_ptr<IborIndex> quoteCcyIdx_;
         bool isFxBaseCurrencyCollateralCurrency_;
         bool isBasisOnFxBaseCurrencyLeg_;
-        ext::optional<Frequency> paymentFrequency_;
-        ext::optional<Frequency> quoteCcyPaymentFrequency_;
+        std::optional<Frequency> paymentFrequency_;
+        std::optional<Frequency> quoteCcyPaymentFrequency_;
 
+        Schedule baseCcySchedule_;
+        Schedule quoteCcySchedule_;
         Leg baseCcyIborLeg_;
         Leg quoteCcyIborLeg_;
     };
@@ -147,17 +151,26 @@ namespace QuantLib {
             const Handle<YieldTermStructure>& collateralCurve,
             bool isFxBaseCurrencyCollateralCurrency,
             bool isBasisOnFxBaseCurrencyLeg,
-            ext::optional<Frequency> paymentFrequency = ext::nullopt,
+            std::optional<Frequency> paymentFrequency = std::nullopt,
             Integer paymentLag = 0,
-            ext::optional<Frequency> quoteCurrencyPaymentFrequency = ext::nullopt);
+            std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt);
         //! \name RateHelper interface
         //@{
         Real impliedQuote() const override;
+
+        const ext::shared_ptr<ConstNotionalCrossCurrencyBasisSwap>& swap() const { return swap_; }
         //@}
         //! \name Visitability
         //@{
         void accept(AcyclicVisitor&) override;
         //@}
+      protected:
+        void initializeDates() override;
+
+      private:
+        void buildSwap();
+
+        ext::shared_ptr<ConstNotionalCrossCurrencyBasisSwap> swap_;
     };
 
 
@@ -200,19 +213,30 @@ namespace QuantLib {
                                             bool isFxBaseCurrencyCollateralCurrency,
                                             bool isBasisOnFxBaseCurrencyLeg,
                                             bool isFxBaseCurrencyLegResettable,
-                                            ext::optional<Frequency> paymentFrequency = ext::nullopt,
+                                            std::optional<Frequency> paymentFrequency = std::nullopt,
                                             Integer paymentLag = 0,
-                                            ext::optional<Frequency> quoteCurrencyPaymentFrequency = ext::nullopt);
+                                            std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt);
         //! \name RateHelper interface
         //@{
         Real impliedQuote() const override;
+        //@}
+        //! \name Inspectors
+        //@{
+        //! the underlying par swap: unit notionals, zero spreads, spot FX = 1
+        const ext::shared_ptr<MtMCrossCurrencyBasisSwap>& swap() const { return swap_; }
         //@}
         //! \name Visitability
         //@{
         void accept(AcyclicVisitor&) override;
         //@}
+      protected:
+        void initializeDates() override;
+
       private:
+        void buildSwap();
+
         bool isFxBaseCurrencyLegResettable_;
+        ext::shared_ptr<MtMCrossCurrencyBasisSwap> swap_;
     };
 
 
@@ -243,6 +267,10 @@ namespace QuantLib {
 
         Real impliedQuote() const override;
         void accept(AcyclicVisitor&) override;
+
+        const ext::shared_ptr<ConstNotionalCrossCurrencyFixedVsFloatingSwap>& swap() const {
+            return xccySwap_;
+        }
 
       protected:
         void initializeDates() override;
