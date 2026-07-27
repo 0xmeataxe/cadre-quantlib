@@ -1,6 +1,8 @@
 /* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
 /*
+ Copyright (C) 2026 Kyrylo Protsenko
+
  This file is part of QuantLib, a free-software/open-source library
  for financial quantitative analysts and developers - http://quantlib.org/
 
@@ -26,6 +28,7 @@
 #include <ql/cashflows/rateaveraging.hpp>
 #include <ql/indexes/iborindex.hpp>
 #include <ql/instruments/crosscurrencyswap.hpp>
+#include <ql/optional.hpp>
 #include <ql/pricingengine.hpp>
 #include <ql/time/schedule.hpp>
 
@@ -84,13 +87,21 @@ class MtMCrossCurrencyBasisSwap : public CrossCurrencySwap {
         \param fxResetConvention  Convention used to derive each FX fixing date
                                    from its accrual-start value date.  The default
                                    preserves the legacy behavior of fixing on the
-                                   accrual start date.  An empty fixing calendar
-                                   is replaced by the resettable leg's schedule
-                                   calendar.
+                                   accrual start date.  For a non-zero fixing lag,
+                                   an empty fixing calendar is replaced by the
+                                   resettable leg's schedule calendar.
+        \param fxBasePaymentLag  Coupon payment lag for the base-currency leg.
+        \param fxQuotePaymentLag Coupon payment lag for the quote-currency leg.
         \param fxBasePaymentConvention  Payment convention for the base-currency
                                         leg and its notional exchanges.
         \param fxQuotePaymentConvention Payment convention for the quote-currency
                                         leg and its notional exchanges.
+        Initial and final notional exchanges remain on the effective and
+        maturity dates, adjusted by their leg's payment convention.  Interim
+        reset exchanges settle with the coupons.
+
+        \param useIndexedCoupons If provided, overrides the global IborCoupon
+                                  setting for both legs.
     */
     MtMCrossCurrencyBasisSwap(
         Type type,
@@ -117,7 +128,8 @@ class MtMCrossCurrencyBasisSwap : public CrossCurrencySwap {
         bool fxQuoteObservationShift = false,
         Natural fxQuoteLockoutDays = 0,
         RateAveraging::Type fxQuoteAveragingMethod = RateAveraging::Compound,
-        bool telescopicValueDates = false);
+        bool telescopicValueDates = false,
+        std::optional<bool> useIndexedCoupons = std::nullopt);
     //@}
 
     //! \name Instrument interface
@@ -189,6 +201,24 @@ class MtMCrossCurrencyBasisSwap : public CrossCurrencySwap {
     BusinessDayConvention fxQuotePaymentConvention() const {
         return fxQuotePaymentConvention_;
     }
+    /*! FX rates used to determine the resettable coupon notionals.
+
+        The values follow the order of the non-occurred FxResetCoupon
+        instances in resettingLeg().
+    */
+    const std::vector<Real>& fxResetRates() const {
+        calculate();
+        return fxResetRates_;
+    }
+    /*! Notionals of the resettable coupons, in resetting-leg currency.
+
+        The values follow the order of the non-occurred FxResetCoupon
+        instances in resettingLeg().
+    */
+    const std::vector<Real>& fxResetNotionals() const {
+        calculate();
+        return fxResetNotionals_;
+    }
     //@}
 
     //! \name Additional interface
@@ -242,6 +272,7 @@ class MtMCrossCurrencyBasisSwap : public CrossCurrencySwap {
     Integer fxQuotePaymentLag_;
     BusinessDayConvention fxBasePaymentConvention_;
     BusinessDayConvention fxQuotePaymentConvention_;
+    std::optional<bool> useIndexedCoupons_;
 
     // OIS only
     bool fxBaseCompoundSpread_;
@@ -258,6 +289,8 @@ class MtMCrossCurrencyBasisSwap : public CrossCurrencySwap {
 
     mutable Spread fairFxBaseSpread_;
     mutable Spread fairFxQuoteSpread_;
+    mutable std::vector<Real> fxResetRates_;
+    mutable std::vector<Real> fxResetNotionals_;
 };
 
 
@@ -267,6 +300,8 @@ class MtMCrossCurrencyBasisSwap::arguments : public CrossCurrencySwap::arguments
     Size resettingLegIndex = Null<Size>();
     //! index of the constant-notional leg whose notional is converted at reset
     Size constantLegIndex = Null<Size>();
+    //! convention for the FX fixing and its associated spot value date
+    FxResetConvention fxResetConvention;
     Spread fxBaseSpread = Null<Spread>();
     Spread fxQuoteSpread = Null<Spread>();
     void validate() const override;
@@ -277,6 +312,8 @@ class MtMCrossCurrencyBasisSwap::results : public CrossCurrencySwap::results {
   public:
     Spread fairFxBaseSpread = Null<Spread>();
     Spread fairFxQuoteSpread = Null<Spread>();
+    std::vector<Real> fxResetRates;
+    std::vector<Real> fxResetNotionals;
     void reset() override;
 };
 

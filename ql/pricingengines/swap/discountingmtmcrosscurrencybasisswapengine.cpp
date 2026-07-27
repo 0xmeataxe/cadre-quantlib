@@ -1,6 +1,8 @@
 /* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
 /*
+ Copyright (C) 2026 Kyrylo Protsenko
+
  This file is part of QuantLib, a free-software/open-source library
  for financial quantitative analysts and developers - http://quantlib.org/
 
@@ -85,8 +87,13 @@ void DiscountingMtMCrossCurrencyBasisSwapEngine::calculate() const {
                             << ") cannot be before discount curve reference date ("
                             << referenceDate << ")");
 
-    Date spotFXSettleDate =
-        spotFXSettleDate_ == Date() ? referenceDate : spotFXSettleDate_;
+    Date spotFXSettleDate = spotFXSettleDate_;
+    if (spotFXSettleDate == Date()) {
+        spotFXSettleDate = arguments_.fxResetConvention.fixingCalendar().empty() ?
+                               referenceDate :
+                               arguments_.fxResetConvention.valueDate(
+                                   Settings::instance().evaluationDate());
+    }
     QL_REQUIRE(spotFXSettleDate >= referenceDate,
                "FX settlement date (" << spotFXSettleDate
                                        << ") cannot be before discount curve reference date ("
@@ -128,6 +135,8 @@ void DiscountingMtMCrossCurrencyBasisSwapEngine::calculate() const {
     results_.inCcyLegNPV.resize(numLegs);
     results_.inCcyLegBPS.resize(numLegs);
     results_.npvDateDiscounts.resize(numLegs);
+    results_.fxResetRates.clear();
+    results_.fxResetNotionals.clear();
 
     for (Size legNo = 0; legNo < numLegs; ++legNo) {
         try {
@@ -165,6 +174,17 @@ void DiscountingMtMCrossCurrencyBasisSwapEngine::calculate() const {
                 localResettingLeg =
                     copyWithFxResetPricer(arguments_.legs[legNo], fxResetPricer);
                 pricingLeg = &localResettingLeg;
+
+                for (const auto& cf : localResettingLeg) {
+                    if (auto coupon = ext::dynamic_pointer_cast<FxResetCoupon>(cf);
+                        coupon &&
+                        !coupon->hasOccurred(settlementDate, includeReferenceDateFlows)) {
+                        Real fxResetRate = fxResetPricer->fxRate(coupon->fxReset());
+                        results_.fxResetRates.push_back(fxResetRate);
+                        results_.fxResetNotionals.push_back(coupon->constantLegNotional() *
+                                                           fxResetRate);
+                    }
+                }
             }
 
             std::tie(results_.inCcyLegNPV[legNo], results_.inCcyLegBPS[legNo]) =

@@ -1,6 +1,8 @@
 /* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
 /*
+ Copyright (C) 2026 Kyrylo Protsenko
+
  This file is part of QuantLib, a free-software/open-source library
  for financial quantitative analysts and developers - http://quantlib.org/
 
@@ -39,7 +41,8 @@ MtMCrossCurrencyBasisSwap::MtMCrossCurrencyBasisSwap(
     Natural fxBaseLockoutDays, RateAveraging::Type fxBaseAveragingMethod,
     bool fxQuoteCompoundSpread, Natural fxQuoteLookbackDays, bool fxQuoteObservationShift,
     Natural fxQuoteLockoutDays, RateAveraging::Type fxQuoteAveragingMethod,
-    const bool telescopicValueDates)
+    const bool telescopicValueDates,
+    std::optional<bool> useIndexedCoupons)
 : CrossCurrencySwap(2),
   type_(type),
   fxBaseNominal_(fxBaseNominal),
@@ -51,13 +54,14 @@ MtMCrossCurrencyBasisSwap::MtMCrossCurrencyBasisSwap(
   isFxBaseCurrencyLegResettable_(isFxBaseCurrencyLegResettable),
   fxResetConvention_(
       fxResetConvention.fixingDays(),
-      fxResetConvention.fixingCalendar().empty() ?
+      fxResetConvention.fixingDays() != 0 && fxResetConvention.fixingCalendar().empty() ?
           (isFxBaseCurrencyLegResettable_ ? fxBaseSchedule_.calendar() :
                                            fxQuoteSchedule_.calendar()) :
           fxResetConvention.fixingCalendar()),
   fxBasePaymentLag_(fxBasePaymentLag), fxQuotePaymentLag_(fxQuotePaymentLag),
   fxBasePaymentConvention_(fxBasePaymentConvention),
   fxQuotePaymentConvention_(fxQuotePaymentConvention),
+  useIndexedCoupons_(useIndexedCoupons),
   fxBaseCompoundSpread_(fxBaseCompoundSpread), fxBaseLookbackDays_(fxBaseLookbackDays),
   fxBaseObservationShift_(fxBaseObservationShift), fxBaseLockoutDays_(fxBaseLockoutDays),
   fxBaseAveragingMethod_(fxBaseAveragingMethod),
@@ -92,7 +96,8 @@ void MtMCrossCurrencyBasisSwap::initialize() {
                        .withGearings(fxBaseGearing_)
                        .withPaymentAdjustment(fxBasePaymentConvention_)
                        .withPaymentCalendar(fxBaseSchedule_.calendar())
-                       .withPaymentLag(fxBasePaymentLag_);
+                       .withPaymentLag(fxBasePaymentLag_)
+                       .withIndexedCoupons(useIndexedCoupons_);
     }
     payer_[0] = paysFxBaseCurrency() ? -1.0 : +1.0;
     currencies_[0] = fxBaseCurrency_;
@@ -119,7 +124,8 @@ void MtMCrossCurrencyBasisSwap::initialize() {
                        .withGearings(fxQuoteGearing_)
                        .withPaymentAdjustment(fxQuotePaymentConvention_)
                        .withPaymentCalendar(fxQuoteSchedule_.calendar())
-                       .withPaymentLag(fxQuotePaymentLag_);
+                       .withPaymentLag(fxQuotePaymentLag_)
+                       .withIndexedCoupons(useIndexedCoupons_);
     }
     payer_[1] = -payer_[0];
     currencies_[1] = fxQuoteCurrency_;
@@ -140,7 +146,6 @@ void MtMCrossCurrencyBasisSwap::initialize() {
 
     Size resettingLegNo = resettingLegIndex();
     const Schedule& resettingSchedule = resettingLegNo == 0 ? fxBaseSchedule_ : fxQuoteSchedule_;
-    Integer paymentLag = resettingLegNo == 0 ? fxBasePaymentLag_ : fxQuotePaymentLag_;
     BusinessDayConvention paymentConvention =
         resettingLegNo == 0 ? fxBasePaymentConvention_ : fxQuotePaymentConvention_;
     Calendar paymentCalendar = resettingSchedule.calendar();
@@ -148,38 +153,39 @@ void MtMCrossCurrencyBasisSwap::initialize() {
     Leg resettingLeg;
     resettingLeg.reserve(2 * legs_[resettingLegNo].size() + 1);
     std::optional<FxReset> previousReset;  // empty: first exchange has no maturing period
-    Date previousPaymentDate;  // null: ditto
     for (const auto& cf : legs_[resettingLegNo]) {
         auto coupon = ext::dynamic_pointer_cast<FloatingRateCoupon>(cf);
         QL_REQUIRE(coupon, "unexpected non-coupon cash flow on the resettable leg");
         FxReset reset = fxResetConvention_.reset(coupon->accrualStartDate());
-        // The exchanges settle with the coupons: each period-boundary exchange
-        // pays on the maturing coupon's payment date, and the initial exchange
-        // follows the leg's own payment calendar, lag and convention.
+        // An interim exchange establishes the new notional at the current
+        // accrual period's FX value date.  Coupon payment lag does not apply
+        // to notional exchanges.  The initial exchange is made on the
+        // effective date, adjusted with the leg's payment convention.
         Date exchangeDate =
-            previousPaymentDate != Date() ?
-                previousPaymentDate :
-                paymentCalendar.advance(reset.valueDate(), paymentLag, Days, paymentConvention);
+            previousReset ?
+                reset.valueDate() :
+                paymentCalendar.adjust(earliestDate, paymentConvention);
         resettingLeg.push_back(ext::make_shared<FxResetNotionalExchange>(
             exchangeDate, constantLegNotional(), previousReset, reset));
         resettingLeg.push_back(
             ext::make_shared<FxResetCoupon>(coupon, constantLegNotional(), reset));
         previousReset = reset;
-        previousPaymentDate = coupon->date();
     }
     resettingLeg.push_back(ext::make_shared<FxResetNotionalExchange>(
-        previousPaymentDate, constantLegNotional(), previousReset, std::nullopt));
+        paymentCalendar.adjust(maturityDate, paymentConvention),
+        constantLegNotional(), previousReset, std::nullopt));
+    sortLegByDate(resettingLeg);
     legs_[resettingLegNo] = resettingLeg;
 
     // Only the constant-notional leg gets the inception/maturity exchange flows.
     if (resettingLegNo != 0)
         CrossCurrencySwap::addNotionalExchangesToLeg(
-            legs_[0], fxBaseSchedule_.calendar(), earliestDate, maturityDate, fxBasePaymentLag_,
+            legs_[0], fxBaseSchedule_.calendar(), earliestDate, maturityDate,
             fxBasePaymentConvention_, fxBaseNominal_);
 
     if (resettingLegNo != 1)
         CrossCurrencySwap::addNotionalExchangesToLeg(
-            legs_[1], fxQuoteSchedule_.calendar(), earliestDate, maturityDate, fxQuotePaymentLag_,
+            legs_[1], fxQuoteSchedule_.calendar(), earliestDate, maturityDate,
             fxQuotePaymentConvention_, fxQuoteNominal_);
 
     for (Size legNo = 0; legNo < 2; ++legNo) {
@@ -198,6 +204,7 @@ void MtMCrossCurrencyBasisSwap::setupArguments(PricingEngine::arguments* args) c
 
     arguments->resettingLegIndex = resettingLegIndex();
     arguments->constantLegIndex = constantLegIndex();
+    arguments->fxResetConvention = fxResetConvention_;
     arguments->fxBaseSpread = fxBaseSpread_;
     arguments->fxQuoteSpread = fxQuoteSpread_;
 }
@@ -210,9 +217,13 @@ void MtMCrossCurrencyBasisSwap::fetchResults(const PricingEngine::results* r) co
     if (results != nullptr) {
         fairFxBaseSpread_ = results->fairFxBaseSpread;
         fairFxQuoteSpread_ = results->fairFxQuoteSpread;
+        fxResetRates_ = results->fxResetRates;
+        fxResetNotionals_ = results->fxResetNotionals;
     } else {
         fairFxBaseSpread_ = Null<Spread>();
         fairFxQuoteSpread_ = Null<Spread>();
+        fxResetRates_.clear();
+        fxResetNotionals_.clear();
     }
 
     static Spread basisPoint = 1.0e-4;
@@ -236,6 +247,8 @@ void MtMCrossCurrencyBasisSwap::setupExpired() const {
     CrossCurrencySwap::setupExpired();
     fairFxBaseSpread_ = Null<Spread>();
     fairFxQuoteSpread_ = Null<Spread>();
+    fxResetRates_.clear();
+    fxResetNotionals_.clear();
 }
 
 void MtMCrossCurrencyBasisSwap::arguments::validate() const {
@@ -256,6 +269,8 @@ void MtMCrossCurrencyBasisSwap::results::reset() {
     CrossCurrencySwap::results::reset();
     fairFxBaseSpread = Null<Spread>();
     fairFxQuoteSpread = Null<Spread>();
+    fxResetRates.clear();
+    fxResetNotionals.clear();
 }
 
 } // namespace QuantLib

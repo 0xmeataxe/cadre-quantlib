@@ -3,6 +3,7 @@
 /*
  Copyright (C) 2021 Marcin Rybacki
  Copyright (C) 2025 Uzair Beg
+ Copyright (C) 2026 Kyrylo Protsenko
 
  This file is part of QuantLib, a free-software/open-source library
  for financial quantitative analysts and developers - http://quantlib.org/
@@ -81,7 +82,8 @@ namespace QuantLib {
                                              bool isBasisOnFxBaseCurrencyLeg,
                                              std::optional<Frequency> paymentFrequency = std::nullopt,
                                              Integer paymentLag = 0,
-                                             std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt);
+                                             std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt,
+                                             std::optional<bool> useIndexedCoupons = std::nullopt);
 
         void initializeDates() override;
         const Handle<YieldTermStructure>& baseCcyLegDiscountHandle() const;
@@ -93,6 +95,7 @@ namespace QuantLib {
         bool isBasisOnFxBaseCurrencyLeg_;
         std::optional<Frequency> paymentFrequency_;
         std::optional<Frequency> quoteCcyPaymentFrequency_;
+        std::optional<bool> useIndexedCoupons_;
 
         Schedule baseCcySchedule_;
         Schedule quoteCcySchedule_;
@@ -130,11 +133,14 @@ namespace QuantLib {
                 payment frequency of the base-currency leg; if left unset (the
                 default) the schedule is derived from the base-currency index tenor.
             \param paymentLag
-                payment lag, in days, applied to both legs (default: 0).
+                coupon payment lag, in days, applied to both legs (default: 0).
+                Notional exchanges remain on the effective and maturity dates.
             \param quoteCurrencyPaymentFrequency
                 payment frequency of the quote-currency leg; if left unset (the
                 default) it defaults to \c paymentFrequency, and if that is unset as
                 well the schedule is derived from the quote-currency index tenor.
+            \param useIndexedCoupons
+                if provided, overrides the global IborCoupon setting for both legs.
             In both frequency parameters, \c NoFrequency is accepted as a synonym for
             an unset (null) value.
         */
@@ -152,7 +158,8 @@ namespace QuantLib {
             bool isBasisOnFxBaseCurrencyLeg,
             std::optional<Frequency> paymentFrequency = std::nullopt,
             Integer paymentLag = 0,
-            std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt);
+            std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt,
+            std::optional<bool> useIndexedCoupons = std::nullopt);
         //! \name RateHelper interface
         //@{
         Real impliedQuote() const override;
@@ -191,7 +198,8 @@ namespace QuantLib {
                 payment frequency of the base-currency leg; if left unset (the
                 default) the schedule is derived from the base-currency index tenor.
             \param paymentLag
-                payment lag, in days, applied to both legs (default: 0).
+                coupon payment lag, in days, applied to both legs (default: 0).
+                Notional exchanges remain on the effective and maturity dates.
             \param quoteCurrencyPaymentFrequency
                 payment frequency of the quote-currency leg; if left unset (the
                 default) it defaults to \c paymentFrequency, and if that is unset as
@@ -200,7 +208,10 @@ namespace QuantLib {
                 number of business days by which each FX fixing precedes its
                 accrual-start value date (default: 0).
             \param fxResetFixingCalendar
-                calendar used for the FX fixing offset; if empty, \p calendar is used.
+                calendar used for the FX fixing offset; for a non-zero fixing lag,
+                \p calendar is used if this is empty.
+            \param useIndexedCoupons
+                if provided, overrides the global IborCoupon setting for both legs.
             In both frequency parameters, \c NoFrequency is accepted as a synonym for
             an unset (null) value.
         */
@@ -220,7 +231,8 @@ namespace QuantLib {
                                             Integer paymentLag = 0,
                                             std::optional<Frequency> quoteCurrencyPaymentFrequency = std::nullopt,
                                             Natural fxResetFixingDays = 0,
-                                            Calendar fxResetFixingCalendar = Calendar());
+                                            Calendar fxResetFixingCalendar = Calendar(),
+                                            std::optional<bool> useIndexedCoupons = std::nullopt);
         //! \name RateHelper interface
         //@{
         Real impliedQuote() const override;
@@ -255,6 +267,9 @@ namespace QuantLib {
 
     The collateralOnFixedLeg flag determines which leg is discounted using the provided
     collateral curve, while the other leg’s discount curve is the one being bootstrapped.
+
+    If provided, the useIndexedCoupons parameter overrides the global
+    IborCoupon setting for the floating leg.
     */
     class ConstNotionalCrossCurrencySwapRateHelper : public CrossCurrencySwapRateHelperBase {
       public:
@@ -270,7 +285,8 @@ namespace QuantLib {
             const ext::shared_ptr<IborIndex>& floatIndex,
             const Handle<YieldTermStructure>& collateralCurve,
             bool collateralOnFixedLeg,
-            Integer paymentLag = 0);
+            Integer paymentLag = 0,
+            std::optional<bool> useIndexedCoupons = std::nullopt);
 
         Real impliedQuote() const override;
         void accept(AcyclicVisitor&) override;
@@ -288,6 +304,7 @@ namespace QuantLib {
         DayCounter fixedDayCount_;
         ext::shared_ptr<IborIndex> floatIndex_;
         bool collateralOnFixedLeg_;
+        std::optional<bool> useIndexedCoupons_;
 
         ext::shared_ptr<ConstNotionalCrossCurrencyFixedVsFloatingSwap> xccySwap_;
     };

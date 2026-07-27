@@ -1,6 +1,8 @@
 /* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 
 /*
+ Copyright (C) 2026 Kyrylo Protsenko
+
  This file is part of QuantLib, a free-software/open-source library
  for financial quantitative analysts and developers - http://quantlib.org/
 
@@ -20,6 +22,7 @@
 #include <ql/cashflows/coupon.hpp>
 #include <ql/cashflows/floatingratecoupon.hpp>
 #include <ql/cashflows/fxresetcashflows.hpp>
+#include <ql/cashflows/simplecashflow.hpp>
 #include <ql/cashflows/iborcoupon.hpp>
 #include <ql/currencies/all.hpp>
 #include <ql/currencies/exchangeratemanager.hpp>
@@ -292,13 +295,16 @@ BOOST_AUTO_TEST_CASE(testFxResetObservationDatesAndProjection) {
 
     Real eurNominal = 10000000.0;
     Real spotFx = 1.10;
+    auto spotQuote = ext::make_shared<SimpleQuote>(spotFx);
+    Handle<Quote> spotFxHandle(spotQuote);
     auto swap = ext::make_shared<MtMCrossCurrencyBasisSwap>(
         MtMCrossCurrencyBasisSwap::Type::PayFxBaseCurrency, eurNominal, EURCurrency(), sch,
         eurIndex, 0.0, 1.0, eurNominal * spotFx, USDCurrency(), sch, usdIndex, 0.0, 1.0,
         /*isFxBaseCurrencyLegResettable=*/false, fxResetConvention);
+    BOOST_CHECK(!swap->fxResetConvention().fixingCalendar().empty());
     swap->setPricingEngine(ext::make_shared<DiscountingMtMCrossCurrencyBasisSwapEngine>(
-        USDCurrency(), usdCurve, EURCurrency(), eurCurve, makeQuoteHandle(spotFx)));
-    BOOST_CHECK_NO_THROW(swap->NPV());
+        USDCurrency(), usdCurve, EURCurrency(), eurCurve, spotFxHandle));
+    Real automaticallyDatedNpv = swap->NPV();
 
     ext::shared_ptr<FxResetCoupon> firstCoupon;
     ext::shared_ptr<FxResetNotionalExchange> firstExchange;
@@ -314,6 +320,9 @@ BOOST_AUTO_TEST_CASE(testFxResetObservationDatesAndProjection) {
     BOOST_REQUIRE(firstExchange != nullptr);
     BOOST_CHECK_EQUAL(firstCoupon->fxResetDate(), Date(3, July, 2024));
     BOOST_CHECK_EQUAL(firstCoupon->fxResetValueDate(), start);
+    Date spotFxSettleDate = fxResetConvention.valueDate(today);
+    BOOST_CHECK_EQUAL(spotFxSettleDate, Date(3, July, 2024));
+    BOOST_CHECK_EQUAL(fxResetConvention.valueDate(firstCoupon->fxResetDate()), start);
     BOOST_CHECK(!firstExchange->previousReset());
     BOOST_REQUIRE(firstExchange->currentReset());
     BOOST_CHECK_EQUAL(firstExchange->currentReset()->fixingDate(), firstCoupon->fxResetDate());
@@ -322,15 +331,56 @@ BOOST_AUTO_TEST_CASE(testFxResetObservationDatesAndProjection) {
     BOOST_CHECK(!firstExchange->fxResetPricer());
 
     auto fxResetPricer = ext::make_shared<DiscountingFxResetPricer>(
-        EURCurrency(), USDCurrency(), eurCurve, usdCurve, makeQuoteHandle(spotFx), true);
-    setFxResetPricer(swap->resettingLeg(), fxResetPricer);
+        EURCurrency(), USDCurrency(), eurCurve, usdCurve, spotFxHandle, true,
+        spotFxSettleDate);
 
-    Real expectedForward = spotFx * eurCurve->discount(start) / usdCurve->discount(start);
+    Real expectedForward = spotFx * usdCurve->discount(spotFxSettleDate) /
+                           eurCurve->discount(spotFxSettleDate) *
+                           eurCurve->discount(start) / usdCurve->discount(start);
+    std::vector<Real> fxResetRates = swap->fxResetRates();
+    std::vector<Real> fxResetNotionals = swap->fxResetNotionals();
+    BOOST_REQUIRE_EQUAL(fxResetRates.size(), fxResetNotionals.size());
+
+    Size resetNo = 0;
+    for (const auto& cf : swap->resettingLeg()) {
+        if (auto coupon = ext::dynamic_pointer_cast<FxResetCoupon>(cf)) {
+            BOOST_REQUIRE(resetNo < fxResetRates.size());
+            Real expectedRate = fxResetPricer->fxRate(coupon->fxReset());
+            BOOST_CHECK_CLOSE(fxResetRates[resetNo], expectedRate, 1.0e-10);
+            BOOST_CHECK_CLOSE(fxResetNotionals[resetNo], eurNominal * expectedRate, 1.0e-10);
+            ++resetNo;
+        }
+    }
+    BOOST_CHECK_EQUAL(resetNo, fxResetRates.size());
+    BOOST_CHECK_CLOSE(fxResetRates.front(), expectedForward, 1.0e-10);
+
+    spotQuote->setValue(1.20);
+    std::vector<Real> bumpedFxResetRates = swap->fxResetRates();
+    std::vector<Real> bumpedFxResetNotionals = swap->fxResetNotionals();
+    BOOST_CHECK_CLOSE(bumpedFxResetRates.front(), fxResetRates.front() * 1.20 / spotFx,
+                      1.0e-10);
+    BOOST_CHECK_CLOSE(bumpedFxResetNotionals.front(),
+                      fxResetNotionals.front() * 1.20 / spotFx, 1.0e-10);
+    spotQuote->setValue(spotFx);
+
+    setFxResetPricer(swap->resettingLeg(), fxResetPricer);
     BOOST_CHECK_CLOSE(firstCoupon->nominal(), eurNominal * expectedForward, 1.0e-10);
 
-    Real fixingDateForward = spotFx * eurCurve->discount(firstCoupon->fxResetDate()) /
-                             usdCurve->discount(firstCoupon->fxResetDate());
-    BOOST_CHECK(std::fabs(firstCoupon->nominal() - eurNominal * fixingDateForward) > 1.0);
+    // Omitting the engine's explicit spot settlement date must derive the same
+    // date from the swap's reset convention.
+    swap->setPricingEngine(ext::make_shared<DiscountingMtMCrossCurrencyBasisSwapEngine>(
+        USDCurrency(), usdCurve, EURCurrency(), eurCurve, makeQuoteHandle(spotFx),
+        std::nullopt, Date(), Date(), spotFxSettleDate));
+    BOOST_CHECK_SMALL(swap->NPV() - automaticallyDatedNpv, 1.0e-10 * eurNominal);
+
+    // The equivalent reference-date FX quote must give the same result when an
+    // explicit reference-date settlement overrides the convention.
+    Real referenceDateFx = spotFx * usdCurve->discount(spotFxSettleDate) /
+                           eurCurve->discount(spotFxSettleDate);
+    swap->setPricingEngine(ext::make_shared<DiscountingMtMCrossCurrencyBasisSwapEngine>(
+        USDCurrency(), usdCurve, EURCurrency(), eurCurve, makeQuoteHandle(referenceDateFx),
+        std::nullopt, Date(), Date(), today));
+    BOOST_CHECK_SMALL(swap->NPV() - automaticallyDatedNpv, 1.0e-10 * eurNominal);
 }
 
 BOOST_AUTO_TEST_CASE(testResetFixingStateUsesEvaluationDate) {
@@ -499,6 +549,7 @@ BOOST_AUTO_TEST_CASE(testResettableLegCashFlowsMatchLegResults) {
         MtMCrossCurrencyBasisSwap::Type::PayFxBaseCurrency, usdNominal, USDCurrency(), sch,
         usdIndex, 0.0, 1.0, usdNominal / spotFx, EURCurrency(), sch, eurIndex, 10.0e-4, 1.0,
         /*isFxBaseCurrencyLegResettable=*/false);
+    BOOST_CHECK(swap->fxResetConvention().fixingCalendar().empty());
     swap->setPricingEngine(ext::make_shared<DiscountingMtMCrossCurrencyBasisSwapEngine>(
         USDCurrency(), usdCurve, EURCurrency(), eurCurve, makeQuoteHandle(spotFx)));
 
@@ -948,9 +999,8 @@ BOOST_AUTO_TEST_CASE(testSeasonedOvernightLegsMatchConstantNotional) {
     BOOST_CHECK_CLOSE(mtmCoupon->amount(), refCoupon->amount(), 1.0e-8);
 }
 
-BOOST_AUTO_TEST_CASE(testResetExchangesPayOnCouponPaymentDates) {
-    BOOST_TEST_MESSAGE("Testing that the reset exchanges of an unadjusted schedule settle on "
-                       "the coupon payment dates...");
+BOOST_AUTO_TEST_CASE(testResetExchangePaymentDates) {
+    BOOST_TEST_MESSAGE("Testing initial, interim and final reset-exchange payment dates...");
 
     SavedSettings backup;
     Date today(11, Sep, 2018);
@@ -962,9 +1012,9 @@ BOOST_AUTO_TEST_CASE(testResetExchangesPayOnCouponPaymentDates) {
     auto eurIndex = ext::make_shared<Euribor>(3 * Months, eurCurve);
 
     TARGET cal;
-    // Unadjusted schedule with period-end dates falling on weekends.  Give
-    // the resettable leg an explicit Preceding payment convention; its reset
-    // exchanges must use the same convention and settle with its coupons.
+    // Unadjusted schedule with period-end dates falling on weekends: the
+    // coupons are lagged, while principal exchanges remain on the effective
+    // and maturity dates adjusted with the explicit payment convention.
     Date start(15, Sep, 2018); // a Saturday
     Schedule sch(start, start + 1 * Years, 3 * Months, cal, Unadjusted, Unadjusted,
                  DateGeneration::Forward, false);
@@ -974,30 +1024,44 @@ BOOST_AUTO_TEST_CASE(testResetExchangesPayOnCouponPaymentDates) {
     auto swap = ext::make_shared<MtMCrossCurrencyBasisSwap>(
         MtMCrossCurrencyBasisSwap::Type::PayFxBaseCurrency, usdNominal, USDCurrency(), sch,
         usdIndex, 0.0, 1.0, usdNominal / spotFx, EURCurrency(), sch, eurIndex, 0.0, 1.0,
-        /*isFxBaseCurrencyLegResettable=*/false, FxResetConvention(), 0, 0, Following,
-        Preceding);
+        /*isFxBaseCurrencyLegResettable=*/false, FxResetConvention(),
+        /*fxBasePaymentLag=*/2, /*fxQuotePaymentLag=*/2,
+        /*fxBasePaymentConvention=*/Preceding,
+        /*fxQuotePaymentConvention=*/Preceding);
     swap->setPricingEngine(ext::make_shared<DiscountingMtMCrossCurrencyBasisSwapEngine>(
         USDCurrency(), usdCurve, EURCurrency(), eurCurve, makeQuoteHandle(spotFx)));
     BOOST_CHECK_NO_THROW(swap->NPV());
 
-    ext::shared_ptr<Coupon> lastCoupon;
-    ext::shared_ptr<FxResetNotionalExchange> firstExchange;
-    for (const auto& cf : swap->resettingLeg()) {
+    std::vector<ext::shared_ptr<FxResetNotionalExchange> > exchanges;
+    std::vector<ext::shared_ptr<Coupon> > coupons;
+    for (const auto& cf : swap->leg(swap->resettingLegIndex())) {
         if (auto exchange = ext::dynamic_pointer_cast<FxResetNotionalExchange>(cf)) {
-            if (!firstExchange)
-                firstExchange = exchange;
-            BOOST_CHECK_MESSAGE(cal.isBusinessDay(exchange->date()),
-                                "reset exchange payment date " << exchange->date()
-                                                               << " is not a business day");
-            if (lastCoupon != nullptr) // boundary and final exchanges
-                BOOST_CHECK_EQUAL(exchange->date(), lastCoupon->date());
+            exchanges.push_back(exchange);
         } else if (auto coupon = ext::dynamic_pointer_cast<Coupon>(cf)) {
-            lastCoupon = coupon;
+            coupons.push_back(coupon);
         }
     }
-    BOOST_REQUIRE(lastCoupon != nullptr);
-    BOOST_REQUIRE(firstExchange != nullptr);
-    BOOST_CHECK_EQUAL(firstExchange->date(), cal.adjust(start, Preceding));
+
+    BOOST_REQUIRE_EQUAL(exchanges.size(), coupons.size() + 1);
+    BOOST_CHECK_EQUAL(exchanges.front()->date(), cal.adjust(start, Preceding));
+    BOOST_CHECK_EQUAL(exchanges.back()->date(), cal.adjust(start + 1 * Years, Preceding));
+
+    for (Size i = 1; i + 1 < exchanges.size(); ++i) {
+        BOOST_REQUIRE(exchanges[i]->currentReset());
+        BOOST_CHECK_EQUAL(exchanges[i]->date(), exchanges[i]->currentReset()->valueDate());
+    }
+
+    const Leg& constantLeg = swap->leg(swap->constantLegIndex());
+    std::vector<ext::shared_ptr<SimpleCashFlow> > constantNotionalExchanges;
+    for (const auto& cf : constantLeg)
+        if (auto exchange = ext::dynamic_pointer_cast<SimpleCashFlow>(cf))
+            constantNotionalExchanges.push_back(exchange);
+    BOOST_REQUIRE_EQUAL(constantNotionalExchanges.size(), 2);
+    // Both legs exchange notionals on the same business dates, even when the
+    // unadjusted schedule dates fall on a weekend.
+    BOOST_CHECK_EQUAL(constantNotionalExchanges.front()->date(), exchanges.front()->date());
+    BOOST_CHECK_EQUAL(constantNotionalExchanges.back()->date(), exchanges.back()->date());
+    BOOST_CHECK_NE(coupons.back()->date(), exchanges.back()->date());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
