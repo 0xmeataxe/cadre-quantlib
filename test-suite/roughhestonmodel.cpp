@@ -215,7 +215,9 @@ BOOST_AUTO_TEST_CASE(testEquivalenceWithHestonModel) {
 
     for (const auto& p : paramSets) {
         const auto roughModel{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, p.v0, p.kappa, p.theta, p.sigma, p.rho, 0.5)};
+            ext::make_shared<HestonProcess>(
+                rTS, qTS, s0, p.v0, p.kappa, p.theta, p.sigma, p.rho),
+            0.5)};
         const auto roughEngine{ext::make_shared<AnalyticRoughHestonEngine>(
             roughModel, 128, 512)};
 
@@ -296,7 +298,8 @@ BOOST_AUTO_TEST_CASE(testIntegrationAlgorithmConsistency) {
     const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, 0.1)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+        0.1)};
 
     const Size timeSteps{256};
     const auto laguerreEngine{ext::make_shared<AnalyticRoughHestonEngine>(
@@ -350,7 +353,8 @@ BOOST_AUTO_TEST_CASE(testKnownReferenceValues) {
     const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, 0.1)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+        0.1)};
     const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
         model, 128, 512)};
 
@@ -400,7 +404,8 @@ BOOST_AUTO_TEST_CASE(testPutCallParity) {
 
     for (const Real hurst : {0.1, 0.3, 0.5}) {
         const auto model{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, hurst)};
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+            hurst)};
         const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
             model, 128, 256)};
 
@@ -445,7 +450,8 @@ BOOST_AUTO_TEST_CASE(testMonotonicityAndBounds) {
     const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, 0.15)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+        0.15)};
     const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
         model, 128, 256)};
 
@@ -457,6 +463,7 @@ BOOST_AUTO_TEST_CASE(testMonotonicityAndBounds) {
     const std::vector<Real> strikes{
         60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0};
     std::vector<Real> prices;
+    prices.reserve(strikes.size());
     for (Real k : strikes)
         prices.push_back(engine->priceVanillaPayoff(
             ext::make_shared<PlainVanillaPayoff>(Option::Call, k), t));
@@ -503,7 +510,8 @@ BOOST_AUTO_TEST_CASE(testInputValidation) {
     const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, 0.15)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+        0.15)};
 
     const ExpectedErrorMessage noTimeSteps("at least one time step required");
     const ExpectedErrorMessage alphaOutOfRange("must be in (-1, 0)");
@@ -582,7 +590,8 @@ BOOST_AUTO_TEST_CASE(testShortMaturitySkewExplosion) {
     // classical Heston (H = 0.5) reference for the "materially less
     // explosion" comparison below
     const auto flatModel{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, 0.5)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+        0.5)};
     const auto flatEngine{ext::make_shared<AnalyticRoughHestonEngine>(
         flatModel, 128, 512)};
     const Real flatSkewRatio{atmSkew(flatEngine, t1) / atmSkew(flatEngine, t2)};
@@ -591,7 +600,8 @@ BOOST_AUTO_TEST_CASE(testShortMaturitySkewExplosion) {
     // models explodes like T^(H - 1/2) for T -> 0
     for (const Real hurst : {0.05, 0.1, 0.3}) {
         const auto model{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, hurst)};
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+            hurst)};
         const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
             model, 128, 512)};
 
@@ -645,7 +655,8 @@ BOOST_AUTO_TEST_CASE(testCalibration) {
 
     // synthetic market surface generated from known parameters
     const auto trueModel{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, v0, kappa, theta, sigma, rho, hurst)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, v0, kappa, theta, sigma, rho),
+        hurst)};
     const auto trueEngine{ext::make_shared<AnalyticRoughHestonEngine>(
         trueModel, integrationOrder, timeSteps)};
 
@@ -678,7 +689,8 @@ BOOST_AUTO_TEST_CASE(testCalibration) {
 
     // calibration starts from deliberately wrong parameters
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 1.0, 0.02, 0.25, -0.4, 0.2)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.0, 0.02, 0.25, -0.4),
+        0.2)};
     const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
         model, integrationOrder, timeSteps)};
 
@@ -742,7 +754,8 @@ BOOST_AUTO_TEST_CASE(testPadeRiccatiAsymptotics) {
         const Real a{hurst + 0.5};
 
         const auto model{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, 0.04, kappa, 0.04, sigma, rho, hurst)};
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, kappa, 0.04, sigma, rho),
+            hurst)};
         const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
             model, 128, 256,
             AnalyticRoughHestonEngine::Approximation::Pade)};
@@ -812,7 +825,8 @@ BOOST_AUTO_TEST_CASE(testPadeTrivialContour) {
     // approximation against ground truth derived directly from the ODE.
     for (const Real hurst : {0.05, 0.2, 0.4}) {
         const auto model{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, hurst)};
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+            hurst)};
         const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
             model, 128, 256,
             AnalyticRoughHestonEngine::Approximation::Pade)};
@@ -858,7 +872,8 @@ BOOST_AUTO_TEST_CASE(testPadeAgainstAdamsRiccati) {
     for (const Real hurst : {0.05, 0.1, 0.2}) {
         for (const Real rho : {-0.7, 0.3}) {
             const auto model{ext::make_shared<RoughHestonModel>(
-                rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho, hurst)};
+                ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho),
+                                                hurst)};
 
             const auto adams{ext::make_shared<AnalyticRoughHestonEngine>(
                 model, 128, 1024,
@@ -912,7 +927,8 @@ BOOST_AUTO_TEST_CASE(testPadeAgainstAdamsPricing) {
     for (const Real hurst : {0.05, 0.1, 0.2}) {
       for (const Real rho : {-0.7, 0.3}) {
         const auto model{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho, hurst)};
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho),
+            hurst)};
 
         const auto adams{ext::make_shared<AnalyticRoughHestonEngine>(
             model, 128, 512,
@@ -973,7 +989,8 @@ BOOST_AUTO_TEST_CASE(testPadeHestonLimit) {
     const Real v0{0.05}, kappa{1.5}, theta{0.04}, sigma{0.5}, rho{-0.75};
 
     const auto roughModel{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, v0, kappa, theta, sigma, rho, 0.5)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, v0, kappa, theta, sigma, rho),
+        0.5)};
     const auto padeEngine{ext::make_shared<AnalyticRoughHestonEngine>(
         roughModel, 128, 256, AnalyticRoughHestonEngine::Approximation::Pade)};
 
@@ -1038,7 +1055,8 @@ BOOST_AUTO_TEST_CASE(testPadeMonotonicityAndBounds) {
     const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7, 0.1)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, -0.7),
+        0.1)};
     const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
         model, 128, 256, AnalyticRoughHestonEngine::Approximation::Pade)};
 
@@ -1050,6 +1068,7 @@ BOOST_AUTO_TEST_CASE(testPadeMonotonicityAndBounds) {
     const std::vector<Real> strikes{
         70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0};
     std::vector<Real> prices;
+    prices.reserve(strikes.size());
     for (Real k : strikes)
         prices.push_back(engine->priceVanillaPayoff(
             ext::make_shared<PlainVanillaPayoff>(Option::Call, k), t));
@@ -1103,7 +1122,8 @@ BOOST_AUTO_TEST_CASE(testPadeCalibration) {
     // round trip isolates the optimizer's ability to recover parameters
     // from the fast approximation itself
     const auto trueModel{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, v0, kappa, theta, sigma, rho, hurst)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, v0, kappa, theta, sigma, rho),
+        hurst)};
     const auto trueEngine{ext::make_shared<AnalyticRoughHestonEngine>(
         trueModel, integrationOrder, timeSteps,
         AnalyticRoughHestonEngine::Approximation::Pade)};
@@ -1133,7 +1153,8 @@ BOOST_AUTO_TEST_CASE(testPadeCalibration) {
     }
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 1.0, 0.02, 0.25, -0.4, 0.2)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.0, 0.02, 0.25, -0.4),
+        0.2)};
     const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
         model, integrationOrder, timeSteps,
         AnalyticRoughHestonEngine::Approximation::Pade)};
@@ -1181,7 +1202,7 @@ BOOST_AUTO_TEST_CASE(testFractionalKernelApproximation) {
 
     const Time tMax{1.0};
 
-    // relative L1 error on (0, tMax]. K is integrable at the origin, so
+    // Relative L1 error on (0, tMax]. K is integrable at the origin, so
     // this needs no cut-off and is free of any time grid
     const auto l1Error = [tMax](const FractionalKernelApproximation& kernel,
                                 Real alpha) -> Real {
@@ -1216,7 +1237,7 @@ BOOST_AUTO_TEST_CASE(testFractionalKernelApproximation) {
                             << "\n    calculated: " << kernel.size()
                             << "\n    expected:   " << n);
 
-            // non-negativity is what keeps K^n completely monotone, and
+            // Non-negativity is what keeps K^n completely monotone, and
             // with it the lifted model well posed
             for (Size i{0}; i < n; ++i) {
                 if (kernel.weights()[i] < 0.0 || kernel.rates()[i] < 0.0)
@@ -1234,7 +1255,7 @@ BOOST_AUTO_TEST_CASE(testFractionalKernelApproximation) {
 
             const Real error{l1Error(kernel, alpha)};
 
-            // the measured rate is n^(-1.55), a factor of 2.9 per
+            // The measured rate is n^(-1.55), a factor of 2.9 per
             // doubling; 1.7 leaves room at the coarse end
             const Real expected{previousError / 1.7};
             if (error > expected)
@@ -1248,7 +1269,7 @@ BOOST_AUTO_TEST_CASE(testFractionalKernelApproximation) {
         }
     }
 
-    // at alpha = 1 the measure is a point mass at the origin, which the
+    // At alpha = 1 the measure is a point mass at the origin, which the
     // leading interval absorbs entirely: the construction collapses to the
     // single node (1, 0) and reproduces K exactly, with no special-casing
     const FractionalKernelApproximation classical(1.0, 20, tMax);
@@ -1289,13 +1310,15 @@ BOOST_AUTO_TEST_CASE(testLiftedAgainstAdamsRiccati) {
         ext::make_shared<FlatForward>(today, 0.0, dc));
     const Handle<Quote> s0(ext::make_shared<SimpleQuote>(100.0));
 
-    // unlike Pade, the lifted route has a convergence parameter, so what
+    // Unlike Pade, the lifted route has a convergence parameter, so what
     // is asserted is not closeness at a fixed n but that the error keeps
     // falling as n grows
     for (const Real hurst : {0.05, 0.1, 0.2}) {
         for (const Real rho : {-0.7, 0.3}) {
             const auto model{ext::make_shared<RoughHestonModel>(
-                rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho, hurst)};
+                ext::make_shared<HestonProcess>(
+                    rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho),
+                hurst)};
 
             const auto adams{ext::make_shared<AnalyticRoughHestonEngine>(
                 model, 128, 1024,
@@ -1322,7 +1345,7 @@ BOOST_AUTO_TEST_CASE(testLiftedAgainstAdamsRiccati) {
                     }
                 }
 
-                // a factor of 16 in n at the measured rate n^(-1.5) is
+                // A factor of 16 in n at the measured rate n^(-1.5) is
                 // about 64; 6 is a wide margin on the worst contour point
                 const Real expected{previousError / 6.0};
                 if (maxError > expected)
@@ -1338,7 +1361,7 @@ BOOST_AUTO_TEST_CASE(testLiftedAgainstAdamsRiccati) {
                 previousError = maxError;
             }
 
-            // and the finest approximation is genuinely close
+            // And the finest approximation is genuinely close
             const Real tol{5e-3};
             if (previousError > tol)
                 BOOST_ERROR("lifted Riccati solution deviates from the Adams "
@@ -1356,7 +1379,7 @@ BOOST_AUTO_TEST_CASE(testLiftedHestonLimit) {
         "Testing the lifted rough Heston engine against classical Heston "
         "for H = 0.5...");
 
-    // at H = 0.5 the kernel is constant, the surviving factor has x = 0
+    // At H = 0.5 the kernel is constant, the surviving factor has x = 0
     // and the integrator degenerates to the trapezoidal rule, so the
     // lifted route is not an approximation here at all - hence a much
     // tighter tolerance than the Pade equivalent
@@ -1374,7 +1397,8 @@ BOOST_AUTO_TEST_CASE(testLiftedHestonLimit) {
     const Real v0{0.05}, kappa{1.5}, theta{0.04}, sigma{0.5}, rho{-0.75};
 
     const auto roughModel{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, v0, kappa, theta, sigma, rho, 0.5)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, v0, kappa, theta, sigma, rho),
+        0.5)};
     const auto lifted{ext::make_shared<AnalyticRoughHestonEngine>(
         roughModel, 128, 256,
         AnalyticRoughHestonEngine::Approximation::Lifted)};
@@ -1385,7 +1409,7 @@ BOOST_AUTO_TEST_CASE(testLiftedHestonLimit) {
     const auto classical{ext::make_shared<AnalyticHestonEngine>(
         hestonModel, 192)};
 
-    // calls only: puts differ by an exact constant in priceVanillaPayoff
+    // Calls only: puts differ by an exact constant in priceVanillaPayoff
     for (const Real strike : {80.0, 90.0, 100.0, 110.0, 125.0}) {
         for (const Size months : {6, 12, 24}) {
             const Date maturity{today + Period(months, Months)};
@@ -1432,7 +1456,8 @@ BOOST_AUTO_TEST_CASE(testLiftedAgainstAdamsPricing) {
     for (const Real hurst : {0.05, 0.1, 0.2}) {
       for (const Real rho : {-0.7, 0.3}) {
         const auto model{ext::make_shared<RoughHestonModel>(
-            rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho, hurst)};
+            ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 0.3, 0.04, 0.4, rho),
+            hurst)};
 
         const auto adams{ext::make_shared<AnalyticRoughHestonEngine>(
             model, 128, 1024,
@@ -1469,7 +1494,7 @@ BOOST_AUTO_TEST_CASE(testLiftedAgainstAdamsPricing) {
             previousError = maxError;
         }
 
-        // on prices of order 1 to 30; the bound is set by the roughest
+        // On prices of order 1 to 30; the bound is set by the roughest
         // kernel (H = 0.05) at the longest maturity
         const Real tol{3e-3};
         if (previousError > tol)
@@ -1502,10 +1527,11 @@ BOOST_AUTO_TEST_CASE(testLiftedCalibration) {
 
     const Size integrationOrder{64}, timeSteps{256}, nFactors{20};
 
-    // the kernel nodes depend on the Hurst exponent, so this is what
+    // The kernel nodes depend on the Hurst exponent, so this is what
     // catches update() failing to invalidate the per-maturity grid cache
     const auto trueModel{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, v0, kappa, theta, sigma, rho, hurst)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, v0, kappa, theta, sigma, rho),
+        hurst)};
     const auto trueEngine{ext::make_shared<AnalyticRoughHestonEngine>(
         trueModel, integrationOrder, timeSteps,
         AnalyticRoughHestonEngine::Approximation::Lifted, nFactors)};
@@ -1535,7 +1561,8 @@ BOOST_AUTO_TEST_CASE(testLiftedCalibration) {
     }
 
     const auto model{ext::make_shared<RoughHestonModel>(
-        rTS, qTS, s0, 0.04, 1.0, 0.02, 0.25, -0.4, 0.2)};
+        ext::make_shared<HestonProcess>(rTS, qTS, s0, 0.04, 1.0, 0.02, 0.25, -0.4),
+        0.2)};
     const auto engine{ext::make_shared<AnalyticRoughHestonEngine>(
         model, integrationOrder, timeSteps,
         AnalyticRoughHestonEngine::Approximation::Lifted, nFactors)};

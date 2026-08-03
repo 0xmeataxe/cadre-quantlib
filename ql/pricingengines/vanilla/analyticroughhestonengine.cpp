@@ -32,8 +32,7 @@ namespace QuantLib {
 
         /*! psi_p(theta) = sum_{m >= 0} (-theta)^m / (m + p)!, the entire
             functions generating the weights of the exponential integrator.
-            The closed forms cancel to nothing as theta -> 0, the more so
-            the higher the order, hence the series below the crossover.
+            The closed forms cancel to nothing as theta -> 0.
         */
         Real phiFunction(Size p, Real theta) {
             if (theta < 1.0) {
@@ -42,7 +41,14 @@ namespace QuantLib {
                     term /= k;
 
                 Real sum{term};
-                for (Size m{1}; m < 24; ++m) {
+
+                // Safety cap, not the operative stopping rule: the tolerance
+                // break below always fires first. Consecutive terms shrink
+                // by a factor theta / (m + p) < 1 / (m + p), so the
+                // slowest case (theta -> 1, p = 1) reaches the 1e-18
+                // relative tolerance by m = 19.
+                const Size maxTerms{24};
+                for (Size m{1}; m < maxTerms; ++m) {
                     term *= -theta / (m + p);
                     sum += term;
 
@@ -149,7 +155,7 @@ namespace QuantLib {
 
     AnalyticRoughHestonEngine::AnalyticRoughHestonEngine(
         const ext::shared_ptr<RoughHestonModel>& model,
-        const Integration& integration,
+        Integration  integration,
         Size timeSteps,
         Real andersenPiterbargEpsilon,
         Real alpha,
@@ -159,7 +165,7 @@ namespace QuantLib {
                          VanillaOption::arguments,
                          VanillaOption::results>(model),
       timeSteps_(timeSteps),
-      integration_(integration),
+      integration_(std::move(integration)),
       andersenPiterbargEpsilon_(andersenPiterbargEpsilon),
       alpha_(alpha),
       approximation_(approximation),
@@ -172,7 +178,7 @@ namespace QuantLib {
 
     void AnalyticRoughHestonEngine::update() {
         chFCache_.clear();
-        // the kernel nodes depend on the Hurst exponent
+        // The kernel nodes depend on the Hurst exponent
         liftedGridCache_.clear();
         GenericModelEngine<RoughHestonModel,
                            VanillaOption::arguments,
@@ -291,7 +297,7 @@ namespace QuantLib {
 
         const GammaFunction g;
 
-        // reciprocal gamma 1 / Gamma(x), which vanishes at the poles
+        // Reciprocal gamma 1 / Gamma(x), which vanishes at the poles
         // 0, -1, -2, ...; keeps the long-time coefficients finite as
         // a -> 1
         const auto rGamma
@@ -432,7 +438,7 @@ namespace QuantLib {
             g.expDt[i] = std::exp(-theta);
             g.cExpDt[i] = g.c[i] * g.expDt[i];
 
-            // the two sum to dt * p1, the weight of a constant F
+            // The two sum to dt * p1, the weight of a constant F
             g.w0[i] = dt * (p1 - p2);
             g.w1[i] = dt * p2;
 
@@ -454,6 +460,8 @@ namespace QuantLib {
 
         const RiccatiCoefficients c{riccatiCoefficients(z)};
 
+        // RHS of the (non-fractional) Riccati equation, evaluated
+        // at the lifted state psi^n in place of the true h
         const auto F = [&c](const std::complex<Real>& p) -> std::complex<Real> {
             return c.c0 + (c.c1 + c.c2 * p) * p;
         };
@@ -465,7 +473,7 @@ namespace QuantLib {
         std::complex<Real> fIntegral{0.0}, psiIntegral{0.0};
 
         for (Size k{0}; k < timeSteps_; ++k) {
-            // predictor: decay of the factors plus the response to a
+            // Predictor: decay of the factors plus the response to a
             // constant F over the step
             std::complex<Real> predicted{g.cASum * f};
             for (Size i{0}; i < n; ++i)
@@ -473,7 +481,7 @@ namespace QuantLib {
 
             const std::complex<Real> fPredicted{F(predicted)};
 
-            // accumulated before the factors advance: it weights psi(t_k)
+            // Accumulated before the factors advance: it weights psi(t_k)
             std::complex<Real> stepIntegral{0.0}, psiNext{0.0};
             for (Size i{0}; i < n; ++i) {
                 stepIntegral += g.cA[i] * psi[i];
@@ -544,12 +552,12 @@ namespace QuantLib {
         const ext::shared_ptr<PlainVanillaPayoff>& payoff,
         const Date& maturity) const {
 
-        const Real fwd{model_->s0()->value()
-            * model_->dividendYield()->discount(maturity)
-            / model_->riskFreeRate()->discount(maturity)};
+        const Real fwd{model_->process()->s0()->value()
+            * model_->process()->dividendYield()->discount(maturity)
+            / model_->process()->riskFreeRate()->discount(maturity)};
 
         return priceVanillaPayoff(
-            payoff, model_->riskFreeRate()->timeFromReference(maturity), fwd);
+            payoff, model_->process()->riskFreeRate()->timeFromReference(maturity), fwd);
     }
 
     Real AnalyticRoughHestonEngine::priceVanillaPayoff(
@@ -558,9 +566,9 @@ namespace QuantLib {
 
         QL_REQUIRE(maturity > 0.0, "maturity must be positive");
 
-        const Real fwd{model_->s0()->value()
-            * model_->dividendYield()->discount(maturity)
-            / model_->riskFreeRate()->discount(maturity)};
+        const Real fwd{model_->process()->s0()->value()
+            * model_->process()->dividendYield()->discount(maturity)
+            / model_->process()->riskFreeRate()->discount(maturity)};
 
         return priceVanillaPayoff(payoff, maturity, fwd);
     }
@@ -571,10 +579,10 @@ namespace QuantLib {
 
         QL_REQUIRE(maturity > 0.0, "maturity must be positive");
 
-        const Real spot{model_->s0()->value()};
+        const Real spot{model_->process()->s0()->value()};
         QL_REQUIRE(spot > 0.0, "negative or null underlying given");
 
-        const DiscountFactor dr{model_->riskFreeRate()->discount(maturity)};
+        const DiscountFactor dr{model_->process()->riskFreeRate()->discount(maturity)};
         const Real strike{payoff->strike()};
 
         const Real kappa{model_->kappa()};
@@ -586,7 +594,7 @@ namespace QuantLib {
 
         evaluations_ = 0;
 
-        // decay estimate of the characteristic function along the
+        // Decay estimate of the characteristic function along the
         // integration contour; recovers the classical Heston engine value
         // sqrt(1 - rho ^ 2)(v0 + kappa theta t) / sigma for alpha = 1
         // TODO: the a < 1 rescaling is a heuristic, not a derived asymptotic;
