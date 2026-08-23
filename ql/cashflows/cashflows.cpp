@@ -395,24 +395,20 @@ namespace QuantLib {
     // YieldTermStructure utility functions
     namespace {
 
-        class BPSCalculator : public AcyclicVisitor,
-                              public Visitor<CashFlow>,
-                              public Visitor<Coupon> {
+        class BPSCalculator {
           public:
             explicit BPSCalculator(const YieldTermStructure& discountCurve)
             : discountCurve_(discountCurve) {}
-            void visit(Coupon& c) override {
-                Real bps = c.nominal() *
-                           c.accrualPeriod() *
-                           discountCurve_.discount(c.date());
-                bps_ += bps;
-            }
-            void visit(CashFlow& cf) override {
-                nonSensNPV_ += cf.amount() * 
-                               discountCurve_.discount(cf.date());
+            void operator()(const ext::shared_ptr<CashFlow>& c) {
+                if (auto cpn = coupon_cast(c))
+                    bps_ +=
+                        cpn->nominal() * cpn->accrualPeriod() * discountCurve_.discount(c->date());
+                else
+                    nonSensNPV_ += c->amount() * discountCurve_.discount(c->date());
             }
             Real bps() const { return bps_; }
             Real nonSensNPV() const { return nonSensNPV_; }
+
           private:
             const YieldTermStructure& discountCurve_;
             Real bps_ = 0.0, nonSensNPV_ = 0.0;
@@ -464,9 +460,9 @@ namespace QuantLib {
         for (const auto& i : leg) {
             if (!i->hasOccurred(settlementDate, includeSettlementDateFlows) &&
                 !i->tradingExCoupon(settlementDate))
-                i->accept(calc);
+                calc(i);
         }
-        return basisPoint_*calc.bps()/discountCurve.discount(npvDate);
+        return basisPoint_ * calc.bps() / discountCurve.discount(npvDate);
     }
 
     std::pair<Real, Real> CashFlows::npvbps(const Leg& leg,
@@ -524,13 +520,10 @@ namespace QuantLib {
         Real npv = 0.0;
         BPSCalculator calc(discountCurve);
         for (const auto& i : leg) {
-            CashFlow& cf = *i;
-            if (!cf.hasOccurred(settlementDate,
-                                includeSettlementDateFlows) &&
-                !cf.tradingExCoupon(settlementDate)) {
-                npv += cf.amount() *
-                       discountCurve.discount(cf.date());
-                cf.accept(calc);
+            if (!i->hasOccurred(settlementDate, includeSettlementDateFlows) &&
+                !i->tradingExCoupon(settlementDate)) {
+                npv += i->amount() * discountCurve.discount(i->date());
+                calc(i);
             }
         }
 
@@ -623,12 +616,15 @@ namespace QuantLib {
             Real weightedTime = 0.0;
         };
 
-        CashFlowResults cashFlowResults(
-            const Leg& leg,
-            const InterestRate& yield,
-            const std::optional<bool>& includeSettlementDateFlows,
-            const Date& settlementDate,
-            const Date& npvDate) {
+        CashFlowResults cashFlowResults(const Leg& leg,
+                                        const InterestRate& yield,
+                                        const std::optional<bool>& includeSettlementDateFlows,
+                                        const Date& settlementDate,
+                                        const Date& npvDate,
+                                        const bool computeFirstDerivative,
+                                        const bool computeSecondDerivative,
+                                        const bool computeWeightedTime) {
+
             CashFlowResults results;
             DiscountFactor discount = 1.0;
             Real firstDerivative = 0.0;
@@ -637,43 +633,56 @@ namespace QuantLib {
             Date lastDate = npvDate;
             const DayCounter& dc = yield.dayCounter();
             bool inFirstPeriod = true;
+            Real previousDiscount = 1.0;
+            Real previousFirstDerivative = 0.0;
+            Real previousSecondDerivative = 0.0;
+            Real thisDiscount = 1.0;
+            Real thisFirstDerivative = 0.0;
+            Real thisSecondDerivative = 0.0;
 
             for (const auto& cashFlow : leg) {
-                if (cashFlow->hasOccurred(settlementDate,
-                                          includeSettlementDateFlows))
+                if (cashFlow->hasOccurred(settlementDate, includeSettlementDateFlows))
                     continue;
 
                 Real amount = cashFlow->amount();
                 if (cashFlow->tradingExCoupon(settlementDate))
                     amount = 0.0;
 
-                const Time dt =
-                    getStepwiseDiscountTime(cashFlow, dc, npvDate, lastDate);
+                const Time dt = getStepwiseDiscountTime(cashFlow, dc, npvDate, lastDate);
                 t += dt;
 
-                const DiscountFactor previousDiscount = discount;
-                const Real previousFirstDerivative = firstDerivative;
-                const Real previousSecondDerivative = secondDerivative;
+                previousDiscount = discount;
+                if (computeFirstDerivative) {
+                    previousFirstDerivative = firstDerivative;
+                    if (computeSecondDerivative)
+                        previousSecondDerivative = secondDerivative;
+                }
 
                 const Compounding stepComp =
                     stepwiseCompounding(yield, inFirstPeriod, cashFlow->date(), leg.back()->date());
-                const Real thisDiscount = yield.discountFactor(dt, stepComp);
-                const Real thisFirstDerivative = yield.discountFactorFirstDerivative(dt, stepComp);
-                const Real thisSecondDerivative = yield.discountFactorSecondDerivative(dt, stepComp);
-
-                // Differentiate the product of this interval's discount
-                // factor and all preceding factors.
+                thisDiscount = yield.discountFactor(dt, stepComp);
                 discount = previousDiscount * thisDiscount;
-                firstDerivative =
-                    previousFirstDerivative * thisDiscount + previousDiscount * thisFirstDerivative;
-                secondDerivative = previousSecondDerivative * thisDiscount +
-                                   2.0 * previousFirstDerivative * thisFirstDerivative +
-                                   previousDiscount * thisSecondDerivative;
+                
+                if (computeFirstDerivative) {
+                    // Differentiate the product of this interval's discount
+                    // factor and all preceding factors.
+                    thisFirstDerivative = yield.discountFactorFirstDerivative(dt, stepComp);
+                    firstDerivative = previousFirstDerivative * thisDiscount +
+                                      previousDiscount * thisFirstDerivative;
+                    results.firstDerivative += amount * firstDerivative;
+                    if (computeSecondDerivative) {
+                        thisSecondDerivative = yield.discountFactorSecondDerivative(dt, stepComp);
+                        secondDerivative = previousSecondDerivative * thisDiscount +
+                                           2.0 * previousFirstDerivative * thisFirstDerivative +
+                                           previousDiscount * thisSecondDerivative;
+                        results.secondDerivative += amount * secondDerivative;
+                    }
+                }
 
                 results.npv += amount * discount;
-                results.firstDerivative += amount * firstDerivative;
-                results.secondDerivative += amount * secondDerivative;
-                results.weightedTime += t * amount * discount;
+                
+                if (computeWeightedTime)
+                    results.weightedTime += t * amount * discount;
 
                 lastDate = cashFlow->date();
                 inFirstPeriod = false;
@@ -696,9 +705,8 @@ namespace QuantLib {
             if (npvDate == Date())
                 npvDate = settlementDate;
 
-            const CashFlowResults results =
-                cashFlowResults(leg, y, includeSettlementDateFlows,
-                                settlementDate, npvDate);
+            const CashFlowResults results = cashFlowResults(
+                leg, y, includeSettlementDateFlows, settlementDate, npvDate, false, false, true);
             if (results.npv == 0.0) // no cashflows
                 return 0.0;
             return results.weightedTime / results.npv;
@@ -718,9 +726,8 @@ namespace QuantLib {
             if (npvDate == Date())
                 npvDate = settlementDate;
 
-            const CashFlowResults results =
-                cashFlowResults(leg, y, includeSettlementDateFlows,
-                                settlementDate, npvDate);
+            const CashFlowResults results = cashFlowResults(
+                leg, y, includeSettlementDateFlows, settlementDate, npvDate, true, false, false);
             if (results.npv == 0.0) // no cashflows
                 return 0.0;
             return -results.firstDerivative / results.npv;
@@ -906,11 +913,27 @@ namespace QuantLib {
         if (npvDate == Date())
             npvDate = settlementDate;
 
-        FlatForward flatRate(settlementDate, yield.rate(), yield.dayCounter(),
-                             yield.compounding(), yield.frequency());
-        return bps(leg, flatRate,
-                   includeSettlementDateFlows,
-                   settlementDate, npvDate);
+        Real bps = 0.0;
+        DiscountFactor discount = 1.0;
+        Date lastDate = npvDate;
+        const DayCounter& dc = yield.dayCounter();
+        bool inFirstPeriod = true;
+        for (const auto& cashFlow : leg) {
+            if (cashFlow->hasOccurred(settlementDate, includeSettlementDateFlows))
+                continue;
+            ext::shared_ptr<Coupon> coupon = coupon_cast(cashFlow);
+            if (!coupon)
+                continue;
+            const Time dt = getStepwiseDiscountTime(cashFlow, dc, npvDate, lastDate);
+            discount *=
+                yield.discountFactor(dt, stepwiseCompounding(yield, inFirstPeriod, cashFlow->date(),
+                                                             leg.back()->date()));
+            bps += coupon->nominal() * coupon->accrualPeriod() * discount;
+            lastDate = cashFlow->date();
+            inFirstPeriod = false;
+        }
+
+        return basisPoint_ * bps;
     }
 
     Real CashFlows::bps(const Leg& leg,
@@ -1010,9 +1033,8 @@ namespace QuantLib {
         if (npvDate == Date())
             npvDate = settlementDate;
 
-        const CashFlowResults results =
-            cashFlowResults(leg, y, includeSettlementDateFlows,
-                            settlementDate, npvDate);
+        const CashFlowResults results = cashFlowResults(leg, y, includeSettlementDateFlows,
+                                                        settlementDate, npvDate, true, true, false);
         if (results.npv == 0.0)
             // no cashflows
             return 0.0;
