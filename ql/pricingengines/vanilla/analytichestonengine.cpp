@@ -431,7 +431,7 @@ namespace QuantLib {
             [[fallthrough]];
           case AngledContourNoCV:
             {
-              const Real r = rho - sigma*freq_ / (v0 + kappa*theta*term);
+              const Real r = rho - sigma*freq_ / (v0 + kappa*theta*term);              
               tanPhi_ = std::tan(
                      (r*freq_ < 0.0)? M_PI/12*boost::math::sign(freq_) : 0.0
                 );
@@ -575,7 +575,7 @@ namespace QuantLib {
                     + kt*(zpi + rho2*(2 + kt)*z))) + kappa*theta*(zpi + e2kt
                 *(-5.0*zpi - 24*rho2*z+ 2*kt*(zpi + 4*rho2*z)) +
                 4*ekt*(zpi + 6*rho2*z + kt*(zpi + rho2*(4 + kt)*z)))))
-                /(16.*squared(squared(kappa)))*sigma2;
+                /(16.*quartic(kappa))*sigma2;
         }
     }
 
